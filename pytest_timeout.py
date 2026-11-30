@@ -22,6 +22,7 @@ import pytest
 __all__ = ("Settings", "is_debugging")
 SESSION_TIMEOUT_KEY = pytest.StashKey[float]()
 SESSION_EXPIRE_KEY = pytest.StashKey[float]()
+_SIGNAL_TIMERS = pytest.StashKey[list]()
 PYTEST_FAILURE_MESSAGE = "Timeout (>%ss) from pytest-timeout."
 
 HAVE_SIGALRM = hasattr(signal, "SIGALRM")
@@ -40,6 +41,9 @@ When set to True, defers the timeout evaluation to only the test
 function body, ignoring the time it takes when evaluating any fixtures
 used in the test.
 """.strip()
+FUNC_TIMEOUT_DESC = (
+    "Timeout in seconds for the test function, excluding fixture setup and teardown."
+)
 DISABLE_DEBUGGER_DETECTION_DESC = """
 When specified, disables debugger detection. breakpoint(), pdb.set_trace(), etc.
 will be interrupted by the timeout.
@@ -66,6 +70,7 @@ def pytest_addoption(parser):
         "Interrupt test run and dump stacks of all threads after a test times out",
     )
     group.addoption("--timeout", type=float, help=TIMEOUT_DESC)
+    group.addoption("--func-timeout", type=float, help=FUNC_TIMEOUT_DESC)
     group.addoption(
         "--timeout_method",
         action="store",
@@ -96,6 +101,7 @@ def pytest_addoption(parser):
         help=SESSION_TIMEOUT_DESC,
     )
     parser.addini("timeout", TIMEOUT_DESC, type="float")
+    parser.addini("func_timeout", FUNC_TIMEOUT_DESC, type="float")
     parser.addini("timeout_method", METHOD_DESC)
     parser.addini("timeout_func_only", FUNC_ONLY_DESC, type="bool", default=False)
     parser.addini(
@@ -142,7 +148,7 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "timeout(timeout, method=None, func_only=False, "
-        "disable_debugger_detection=False): Set a timeout, timeout "
+        "disable_debugger_detection=False, func_timeout=None): Set a timeout, timeout "
         "method and func_only evaluation on just one test item.  The first "
         "argument, *timeout*, is the timeout in seconds while the keyword, "
         "*method*, takes the same values as the --timeout-method option. The "
@@ -151,11 +157,13 @@ def pytest_configure(config):
         "evaluating any fixtures used in the test. The "
         "*disable_debugger_detection* keyword, when set to True, disables "
         "debugger detection, allowing breakpoint(), pdb.set_trace(), etc. "
-        "to be interrupted",
+        "to be interrupted. The *func_timeout* keyword sets a separate "
+        "timeout in seconds for the test function body.",
     )
 
     settings = get_env_settings(config)
     config._env_timeout = settings.timeout
+    config._env_func_timeout = _get_global_timeout(config, "func_timeout")
     config._env_timeout_method = settings.method
     config._env_timeout_func_only = settings.func_only
     config._env_timeout_disable_debugger_detection = settings.disable_debugger_detection
@@ -176,14 +184,9 @@ def pytest_configure(config):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_protocol(item):
-    """Hook in timeouts to the runtest protocol.
-
-    If the timeout is set on the entire test, including setup and
-    teardown, then this hook installs the timeout. Otherwise
-    pytest_runtest_call is used.
-    """
+    """Apply the whole-test timeout across setup, call and teardown."""
     hooks = item.config.pluginmanager.hook
-    settings = _get_item_settings(item)
+    settings, _ = _get_item_settings(item)
     is_timeout = settings.timeout is not None and settings.timeout > 0
     if is_timeout and settings.func_only is False:
         hooks.pytest_timeout_set_timer(item=item, settings=settings)
@@ -200,18 +203,19 @@ def pytest_runtest_protocol(item):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
-    """Hook in timeouts to the test function call only.
-
-    If the timeout is set on only the test function this hook installs
-    the timeout, otherwise pytest_runtest_protocol is used.
-    """
+    """Apply function-only limits for the duration of the test call."""
     hooks = item.config.pluginmanager.hook
-    settings = _get_item_settings(item)
-    is_timeout = settings.timeout is not None and settings.timeout > 0
-    if is_timeout and settings.func_only is True:
-        hooks.pytest_timeout_set_timer(item=item, settings=settings)
+    settings, func_timeout = _get_item_settings(item)
+    limits = [func_timeout]
+    if settings.func_only:
+        limits.append(settings.timeout)
+    timeout = min((limit for limit in limits if limit and limit > 0), default=None)
+    if timeout is not None:
+        hooks.pytest_timeout_set_timer(
+            item=item, settings=settings._replace(timeout=timeout, func_only=True)
+        )
     yield
-    if is_timeout and settings.func_only is True:
+    if timeout is not None:
         hooks.pytest_timeout_cancel_timer(item=item)
 
 
@@ -226,6 +230,9 @@ def pytest_report_header(config):
             f"timeout method: {config._env_timeout_method}\n"
             f"timeout func_only: {config._env_timeout_func_only}"
         )
+
+    if config._env_func_timeout:
+        timeout_header.append(f"function timeout: {config._env_func_timeout}s")
 
     session_timeout = config.getoption("session_timeout")
     if session_timeout:
@@ -291,6 +298,42 @@ def is_debugging(trace_func=None):
 SUPPRESS_TIMEOUT = False
 
 
+def _set_signal_timer(item, settings):
+    # ITIMER_REAL is shared by the item and the test function. Keep their
+    # absolute deadlines so either timer can expire without resetting the other.
+    timers = item.stash.setdefault(_SIGNAL_TIMERS, [])
+    entry = (time.monotonic() + settings.timeout, settings)
+
+    def schedule():
+        if timers:
+            signal.signal(signal.SIGALRM, handler)
+            # A zero delay disarms the timer even when the deadline has passed.
+            signal.setitimer(
+                signal.ITIMER_REAL, max(1e-6, timers[0][0] - time.monotonic())
+            )
+        else:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+    def handler(signum, frame):
+        __tracebackhide__ = True
+        if not timers:
+            return
+        _, expired = timers.pop(0)
+        schedule()
+        timeout_sigalrm(item, expired)
+
+    def cancel():
+        if entry in timers:
+            timers.remove(entry)
+            schedule()
+
+    timers.append(entry)
+    timers.sort(key=lambda timer: timer[0])
+    schedule()
+    return cancel
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_timeout_set_timer(item, settings):
     """Setup up a timeout trigger and handler."""
@@ -302,18 +345,7 @@ def pytest_timeout_set_timer(item, settings):
         timeout_method = "thread"
 
     if timeout_method == "signal":
-
-        def handler(signum, frame):
-            __tracebackhide__ = True
-            timeout_sigalrm(item, settings)
-
-        def cancel():
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, signal.SIG_DFL)
-
-        item.cancel_timeout = cancel
-        signal.signal(signal.SIGALRM, handler)
-        signal.setitimer(signal.ITIMER_REAL, settings.timeout)
+        cancel = _set_signal_timer(item, settings)
     elif timeout_method == "thread":
         timer = threading.Timer(settings.timeout, timeout_timer, (item, settings))
         timer.name = f"{__name__} {item.nodeid}"
@@ -322,8 +354,17 @@ def pytest_timeout_set_timer(item, settings):
             timer.cancel()
             timer.join()
 
-        item.cancel_timeout = cancel
         timer.start()
+    else:
+        return True
+
+    previous_cancel = getattr(item, "cancel_timeout", None)
+
+    def cancel_current():
+        item.cancel_timeout = previous_cancel
+        cancel()
+
+    item.cancel_timeout = cancel_current
     return True
 
 
@@ -345,15 +386,7 @@ def get_env_settings(config):
 
     This looks up the settings in the environment and config file.
     """
-    timeout = config.getvalue("timeout")
-    if timeout is None:
-        timeout = _validate_timeout(
-            os.environ.get("PYTEST_TIMEOUT"), "PYTEST_TIMEOUT environment variable"
-        )
-    if timeout is None:
-        ini = config.getini("timeout")
-        if ini:
-            timeout = _validate_timeout(ini, "config file")
+    timeout = _get_global_timeout(config, "timeout")
 
     method = config.getvalue("timeout_method")
     if method is None:
@@ -376,13 +409,28 @@ def get_env_settings(config):
     return Settings(timeout, method, func_only, disable_debugger_detection)
 
 
+def _get_global_timeout(config, name):
+    timeout = config.getvalue(name)
+    if timeout is None:
+        variable = f"PYTEST_{name.upper()}"
+        timeout = _validate_timeout(
+            os.environ.get(variable), f"{variable} environment variable"
+        )
+    if timeout is None:
+        ini = config.getini(name)
+        if ini:
+            timeout = _validate_timeout(ini, "config file")
+    return timeout
+
+
 def _get_item_settings(item, marker=None):
-    """Return (timeout, method) for an item."""
-    timeout = method = func_only = disable_debugger_detection = None
+    """Return the timer settings and additional function timeout for an item."""
+    timeout = method = func_only = disable_debugger_detection = func_timeout = None
     if not marker:
         marker = item.get_closest_marker("timeout")
     if marker is not None:
-        settings = _parse_marker(item.get_closest_marker(name="timeout"))
+        settings, func_timeout = _parse_marker(marker)
+        func_timeout = _validate_timeout(func_timeout, "marker")
         timeout = _validate_timeout(settings.timeout, "marker")
         method = _validate_method(settings.method, "marker")
         func_only = _validate_func_only(settings.func_only, "marker")
@@ -391,24 +439,25 @@ def _get_item_settings(item, marker=None):
         )
     if timeout is None:
         timeout = item.config._env_timeout
+    if func_timeout is None:
+        func_timeout = item.config._env_func_timeout
     if method is None:
         method = item.config._env_timeout_method
     if func_only is None:
         func_only = item.config._env_timeout_func_only
     if disable_debugger_detection is None:
         disable_debugger_detection = item.config._env_timeout_disable_debugger_detection
-    return Settings(timeout, method, func_only, disable_debugger_detection)
+    return Settings(
+        timeout, method, func_only, disable_debugger_detection
+    ), func_timeout
 
 
 def _parse_marker(marker):
-    """Return (timeout, method) tuple from marker.
-
-    Either could be None.  The values are not interpreted, so
-    could still be bogus and even the wrong type.
-    """
+    """Return unvalidated timer settings and the function limit from the marker."""
     if not marker.args and not marker.kwargs:
         raise TypeError("Timeout marker must have at least one argument")
-    timeout = method = func_only = disable_debugger_detection = NOTSET = object()  # noqa: N806
+    timeout = method = NOTSET = object()  # noqa: N806
+    func_only = disable_debugger_detection = func_timeout = None
     for kw, val in marker.kwargs.items():
         if kw == "timeout":
             timeout = val
@@ -416,6 +465,8 @@ def _parse_marker(marker):
             method = val
         elif kw == "func_only":
             func_only = val
+        elif kw == "func_timeout":
+            func_timeout = val
         elif kw == "disable_debugger_detection":
             disable_debugger_detection = val
         else:
@@ -435,11 +486,9 @@ def _parse_marker(marker):
         timeout = None
     if method is NOTSET:
         method = None
-    if func_only is NOTSET:
-        func_only = None
-    if disable_debugger_detection is NOTSET:
-        disable_debugger_detection = None
-    return Settings(timeout, method, func_only, disable_debugger_detection)
+    return Settings(
+        timeout, method, func_only, disable_debugger_detection
+    ), func_timeout
 
 
 def _validate_timeout(timeout, where):

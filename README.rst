@@ -189,7 +189,10 @@ The full signature of the timeout marker is:
 
 .. code:: python
 
-   pytest.mark.timeout(timeout=0, method=DEFAULT_METHOD)
+   pytest.mark.timeout(
+       timeout=None, method=None, *, func_only=None,
+       disable_debugger_detection=None, func_timeout=None,
+   )
 
 You can use either positional or keyword arguments for both the
 timeout and the method. Neither needs to be present.
@@ -239,6 +242,25 @@ must specify the option explicitly again:
        pass
 
 
+Separate whole-test and function timeouts
+=========================================
+
+To limit both the entire test and its function body, set both timeouts::
+
+   pytest --timeout=300 --func-timeout=10
+
+Each test has 300 seconds for setup, the function call and teardown combined.
+The function must also finish within 10 seconds of starting. A fixture can
+take longer than 10 seconds while the whole test stays within its limit.
+
+The function limit can also be set with the ``func_timeout`` configuration
+option, the ``PYTEST_FUNC_TIMEOUT`` environment variable or a keyword on the
+``timeout`` marker. The same precedence applies as for ``timeout``. For example,
+``@pytest.mark.timeout(func_timeout=0)`` disables the separate function limit
+for one test. With ``func_only=True``, both limits cover the function call,
+so the shorter enabled limit applies.
+
+
 Debugger Detection
 ==================
 
@@ -263,6 +285,12 @@ Extending pytest-timeout with plugins
 ``pytest-timeout`` provides two hooks that can be used for extending the tool. These
 hooks are used for setting the timeout timer and cancelling it if the timeout is not
 reached.
+
+With separate whole-test and function limits, the hooks are nested for the
+same item. The function timer starts with ``settings.func_only=True`` and is
+cancelled at the end of the call. The whole-test timer remains active through
+teardown. A custom timer implementation should cancel the most recently
+started timer for that item.
 
 For example, ``pytest-asyncio`` can provide asyncio-specific code that generates better
 traceback and points on timed out ``await`` instead of the running loop iteration.
