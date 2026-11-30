@@ -37,6 +37,178 @@ def test_header(pytester):
 
 
 @have_sigalrm
+def test_independent_func_timeout(pytester):
+    pytester.makepyfile(
+        """
+        import time
+        import pytest
+
+        @pytest.fixture
+        def slow_setup():
+            time.sleep(0.55)
+
+        @pytest.fixture
+        def slow_teardown():
+            time.sleep(0.55)
+            yield
+            time.sleep(0.65)
+
+        def test_fast_call(slow_setup):
+            pass
+
+        def test_slow_call():
+            time.sleep(2)
+
+        def test_total(slow_teardown):
+            pass
+
+        @pytest.mark.timeout(func_timeout=0)
+        def test_no_call_timeout():
+            time.sleep(0.55)
+        """
+    )
+    result = pytester.runpytest_subprocess("--timeout=1", "--func-timeout=0.3")
+    result.assert_outcomes(passed=3, failed=1, errors=1)
+    result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "0.3"])
+    result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "1.0"])
+
+
+@have_sigalrm
+def test_item_timeout_survives_caught_func_timeout(pytester):
+    pytester.makepyfile(
+        """
+        import time
+        import pytest
+
+        @pytest.mark.timeout(0.6, func_timeout=0.2)
+        def test_total():
+            with pytest.raises(pytest.fail.Exception, match="0.2s"):
+                time.sleep(2)
+            time.sleep(1)
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "0.6"])
+
+
+@pytest.mark.skipif(
+    not hasattr(signal, "pthread_sigmask"), reason="Needs POSIX signals"
+)
+def test_delayed_signal_with_two_deadlines(pytester):
+    pytester.makepyfile(
+        r"""
+        import signal
+        import time
+        import pytest
+
+        @pytest.mark.timeout(0.4, func_timeout=0.1)
+        def test_both_due():
+            with pytest.raises(pytest.fail.Exception, match=r"Timeout \(>0\.1s\)"):
+                mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                try:
+                    time.sleep(0.55)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+        @pytest.fixture
+        def defer_alarm_until_teardown():
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                yield
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+        @pytest.mark.timeout(2, func_timeout=0.1)
+        def test_cancelled_call_alarm(defer_alarm_until_teardown):
+            time.sleep(0.25)
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=2)
+
+
+def test_independent_func_timeout_thread(pytester):
+    pytester.makepyfile(
+        """
+        import time
+        import pytest
+
+        @pytest.fixture
+        def slow_setup():
+            time.sleep(0.55)
+
+        def test_slow_call(slow_setup):
+            print("running test body", flush=True)
+            time.sleep(1)
+            pytest.fail("function timeout was not enforced")
+        """
+    )
+    result = pytester.runpytest_subprocess(
+        "-s", "--timeout-method=thread", "--timeout=5", "--func-timeout=0.3"
+    )
+    assert result.ret == 1
+    result.stdout.fnmatch_lines(["*running test body*", "*++ Timeout ++*"])
+
+
+@pytest.mark.parametrize(
+    ("environment", "cli", "expected"),
+    [(None, (), 4), ("3", (), 3), ("3", ("--func-timeout=2",), 2)],
+)
+def test_func_timeout_configuration(pytester, monkeypatch, environment, cli, expected):
+    pytester.makeconftest(
+        """
+        import pytest
+
+        @pytest.hookimpl
+        def pytest_timeout_set_timer(item, settings):
+            timeout, method, func_only, disable_debugger_detection = settings
+            item.calls = getattr(item, "calls", [])
+            item.calls.append(timeout)
+            print(f"start {item.name} {timeout} {func_only}")
+            return True
+
+        @pytest.hookimpl
+        def pytest_timeout_cancel_timer(item):
+            print(f"stop {item.name} {item.calls.pop()}")
+            return True
+        """
+    )
+    pytester.makeini("[pytest]\nfunc_timeout = 4\ntimeout = 10")
+    pytester.makepyfile(
+        """
+        import pytest
+
+        def test_plain(): pass
+
+        @pytest.mark.timeout(func_timeout=1)
+        def test_marked(): pass
+
+        @pytest.mark.timeout(1, func_only=True)
+        def test_legacy(): pass
+        """
+    )
+    if environment is not None:
+        monkeypatch.setenv("PYTEST_FUNC_TIMEOUT", environment)
+    result = pytester.runpytest_subprocess("-s", *cli)
+    result.assert_outcomes(passed=3)
+    result.stdout.fnmatch_lines(
+        [
+            "*start test_plain 10.0 False",
+            f"*start test_plain {expected}.0 True",
+            f"*stop test_plain {expected}.0",
+            "*stop test_plain 10.0",
+            "*start test_marked 10.0 False",
+            "*start test_marked 1.0 True",
+            "*stop test_marked 1.0",
+            "*stop test_marked 10.0",
+            "*start test_legacy 1.0 True",
+            "*stop test_legacy 1.0",
+        ]
+    )
+
+
+@have_sigalrm
 def test_sigalrm(pytester):
     pytester.makepyfile(
         """
