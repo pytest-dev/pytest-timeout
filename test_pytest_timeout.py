@@ -92,6 +92,42 @@ def test_item_timeout_survives_caught_func_timeout(pytester):
     result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "0.6"])
 
 
+@pytest.mark.skipif(
+    not hasattr(signal, "pthread_sigmask"), reason="Needs POSIX signals"
+)
+def test_delayed_signal_with_two_deadlines(pytester):
+    pytester.makepyfile(
+        r"""
+        import signal
+        import time
+        import pytest
+
+        @pytest.mark.timeout(0.4, func_timeout=0.1)
+        def test_both_due():
+            with pytest.raises(pytest.fail.Exception, match=r"Timeout \(>0\.1s\)"):
+                mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                try:
+                    time.sleep(0.55)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+        @pytest.fixture
+        def defer_alarm_until_teardown():
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                yield
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+        @pytest.mark.timeout(2, func_timeout=0.1)
+        def test_cancelled_call_alarm(defer_alarm_until_teardown):
+            time.sleep(0.25)
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=2)
+
+
 def test_independent_func_timeout_thread(pytester):
     pytester.makepyfile(
         """

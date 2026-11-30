@@ -319,9 +319,19 @@ def _set_signal_timer(item, settings):
         __tracebackhide__ = True
         if not timers:
             return
-        _, expired = timers.pop(0)
-        schedule()
-        timeout_sigalrm(item, expired)
+        deadline, expired = timers[0]
+        if deadline > time.monotonic():
+            # SIGALRM may still be pending for a timer cancelled in the meantime.
+            schedule()
+            return
+        try:
+            timeout_sigalrm(item, expired)
+        finally:
+            # Python can deliver one signal after both deadlines have elapsed.
+            # Report the first deadline and rearm any that are still in the future.
+            now = time.monotonic()
+            timers[:] = [timer for timer in timers if timer[0] > now]
+            schedule()
 
     def cancel():
         if entry in timers:

@@ -190,7 +190,7 @@ The full signature of the timeout marker is:
 .. code:: python
 
    pytest.mark.timeout(
-       timeout=None, method=None, *, func_only=None,
+       timeout=None, method=None, func_only=None,
        disable_debugger_detection=None, func_timeout=None,
    )
 
@@ -423,6 +423,8 @@ Changelog
 X.Y.Z
 -----
 
+- Add an independent test function timeout that can be used alongside the
+  whole-test timeout.
 - Preserve capture-fixture output and disable fixture capturing when reporting
   thread timeouts. Thanks Arham Begani.
 - Add support Python3.15. Thanks Vladimir Roshchin.
