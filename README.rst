@@ -202,6 +202,36 @@ markers can be applied to test items.
 .. _examples: https://docs.pytest.org/en/latest/example/markers.html#marking-whole-classes-or-modules
 
 
+Expected Timeouts
+=================
+
+With the *signal* method, a timeout raises a pytest failure. Use
+``pytest.RaisesExc`` as the ``raises`` argument to ``pytest.mark.xfail`` to
+match the timeout message. In this example, setting ``TEST_ON_NFS=1``
+makes the timeout an expected failure. Failures with a different
+exception type or message are still reported as failures.
+
+.. code:: python
+
+   import os
+   import time
+
+   import pytest
+
+   @pytest.mark.xfail(
+       os.environ.get("TEST_ON_NFS") == "1",
+       reason="the operation can time out on NFS",
+       raises=pytest.RaisesExc(
+           pytest.fail.Exception, match=r"^Timeout \(>.*s\) from pytest-timeout\.$"
+       ),
+   )
+   @pytest.mark.timeout(0.1, method="signal")
+   def test_slow_operation():
+       time.sleep(0.2)
+
+The *thread* method exits the pytest process before pytest can apply
+the ``xfail`` marker.
+
 Timeouts in Fixture Teardown
 ============================
 
