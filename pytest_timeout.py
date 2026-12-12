@@ -227,7 +227,7 @@ def pytest_report_header(config):
             f"timeout func_only: {config._env_timeout_func_only}"
         )
 
-    session_timeout = config.getoption("session_timeout")
+    session_timeout = config.stash[SESSION_TIMEOUT_KEY]
     if session_timeout:
         timeout_header.append(f"session timeout: {session_timeout}s")
     if timeout_header:

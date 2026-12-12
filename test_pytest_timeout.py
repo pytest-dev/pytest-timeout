@@ -793,5 +793,7 @@ def test_ini_session_timeout(pytester):
         """
     )
     result = pytester.runpytest_subprocess()
-    result.stdout.fnmatch_lines(["*!! session-timeout: 1.0 sec exceeded !!!*"])
+    result.stdout.fnmatch_lines(
+        ["session timeout: 1.0s", "*!! session-timeout: 1.0 sec exceeded !!!*"]
+    )
     result.assert_outcomes(passed=1)
