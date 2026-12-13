@@ -307,12 +307,16 @@ def pytest_timeout_set_timer(item, settings):
             __tracebackhide__ = True
             timeout_sigalrm(item, settings)
 
+        old_handler = signal.signal(signal.SIGALRM, handler)
+
         def cancel():
             signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.signal(
+                signal.SIGALRM,
+                old_handler if old_handler is not None else signal.SIG_DFL,
+            )
 
         item.cancel_timeout = cancel
-        signal.signal(signal.SIGALRM, handler)
         signal.setitimer(signal.ITIMER_REAL, settings.timeout)
     elif timeout_method == "thread":
         timer = threading.Timer(settings.timeout, timeout_timer, (item, settings))
