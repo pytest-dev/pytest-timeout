@@ -8,6 +8,7 @@ the test, otherwise os._exit(1) is used.
 """
 
 import inspect
+import math
 import os
 import signal
 import sys
@@ -160,7 +161,9 @@ def pytest_configure(config):
     config._env_timeout_func_only = settings.func_only
     config._env_timeout_disable_debugger_detection = settings.disable_debugger_detection
 
-    timeout = config.getoption("session_timeout")
+    timeout = _validate_timeout(
+        config.getoption("session_timeout"), "--session-timeout"
+    )
     if timeout is None:
         ini = config.getini("session_timeout")
         if ini:
@@ -345,7 +348,7 @@ def get_env_settings(config):
 
     This looks up the settings in the environment and config file.
     """
-    timeout = config.getvalue("timeout")
+    timeout = _validate_timeout(config.getvalue("timeout"), "--timeout")
     if timeout is None:
         timeout = _validate_timeout(
             os.environ.get("PYTEST_TIMEOUT"), "PYTEST_TIMEOUT environment variable"
@@ -446,9 +449,14 @@ def _validate_timeout(timeout, where):
     if timeout is None:
         return None
     try:
-        return float(timeout)
+        seconds = float(timeout)
     except ValueError as err:
         raise ValueError(f"Invalid timeout {timeout} from {where}") from err
+    if not math.isfinite(seconds):
+        raise pytest.UsageError(
+            f"Invalid timeout {timeout} from {where}: timeout must be finite"
+        )
+    return seconds
 
 
 def _validate_method(method, where):
