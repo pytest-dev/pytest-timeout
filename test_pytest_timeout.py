@@ -19,6 +19,15 @@ have_spawn = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("option", ["--timeout", "--session-timeout"])
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_nonfinite_timeout(pytester, option, value):
+    pytester.makepyfile("def test_pass(): pass")
+    result = pytester.runpytest_subprocess(f"{option}={value}")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*timeout must be finite*"])
+
+
 def test_header(pytester):
     pytester.makepyfile(
         """
