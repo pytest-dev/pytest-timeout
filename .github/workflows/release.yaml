@@ -14,9 +14,9 @@ jobs:
       attestations: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Build package and attest build provenance
-        uses: hynek/build-and-inspect-python-package@v3
+        uses: hynek/build-and-inspect-python-package@2238147782ea94e02397ab5c427ceeccd948f754 # v3.0.0
         with:
           attest-build-provenance-github: 'true'
 
@@ -31,11 +31,11 @@ jobs:
 
     steps:
       - name: Download package
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Packages
           path: dist
       - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           attestations: true
