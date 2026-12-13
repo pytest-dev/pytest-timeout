@@ -50,6 +50,33 @@ def test_sigalrm(pytester):
     result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "1.0"])
 
 
+@have_sigalrm
+def test_sigalrm_handler_restored(pytester):
+    """A timeout test must not clobber an existing SIGALRM handler (issue #230)."""
+    pytester.makepyfile(
+        """
+        import signal
+
+        import pytest
+
+        def _noop(signum, frame):
+            pass
+
+        def test_install_handler():
+            signal.signal(signal.SIGALRM, _noop)
+
+        @pytest.mark.timeout(0.01, method="signal")
+        def test_with_timeout():
+            pass
+
+        def test_handler_survives():
+            assert signal.getsignal(signal.SIGALRM) is _noop
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=3)
+
+
 def test_thread(pytester):
     pytester.makepyfile(
         """
