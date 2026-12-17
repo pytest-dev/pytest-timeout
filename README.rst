@@ -252,9 +252,10 @@ check to see if the module it belongs to is present in a set of known
 debugging frameworks modules OR if pytest itself drops you into a pdb
 session using ``--pdb`` or similar.
 
-This functionality can be disabled with the ``--disable-debugger-detection`` flag
-or the corresponding ``timeout_disable_debugger_detection`` ini setting / environment
-variable.
+To keep timeouts active while a debugger is attached, run
+``pytest --timeout=30 --timeout-disable-debugger-detection``. To apply the same
+behavior across runs, add ``timeout_disable_debugger_detection = true`` to
+the ``[pytest]`` section of ``pytest.ini``.
 
 
 Extending pytest-timeout with plugins
