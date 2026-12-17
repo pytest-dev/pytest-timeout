@@ -189,10 +189,18 @@ The full signature of the timeout marker is:
 
 .. code:: python
 
-   pytest.mark.timeout(timeout=0, method=DEFAULT_METHOD)
+   pytest.mark.timeout(
+       timeout=None,
+       method=None,
+       func_only=None,
+       disable_debugger_detection=None,
+   )
 
-You can use either positional or keyword arguments for both the
-timeout and the method. Neither needs to be present.
+You can use either positional or keyword arguments for the timeout and
+the method. ``func_only`` and ``disable_debugger_detection`` can only
+be given as keyword arguments. At least one argument is required, and
+any argument that is omitted or ``None`` falls back to the value from
+the command line, environment variable or ini file.
 
 See the marker api documentation_ and examples_ for the various ways
 markers can be applied to test items.
@@ -295,17 +303,20 @@ When ``pytest_timeout_set_timer`` is called, ``settings`` argument is passed.
 
 The argument has ``Settings`` namedtuple type with the following fields:
 
-+-----------+-------+--------------------------------------------------------+
-|Attribute  | Index | Value                                                  |
-+===========+=======+========================================================+
-| timeout   | 0     | timeout in seconds or ``None`` for no timeout          |
-+-----------+-------+--------------------------------------------------------+
-| method    | 1     | Method mechanism,                                      |
-|           |       | ``'signal'`` and ``'thread'`` are supported by default |
-+-----------+-------+--------------------------------------------------------+
-| func_only | 2     | Apply timeout to test function only if ``True``,       |
-|           |       |  wrap all test function and its fixtures otherwise     |
-+-----------+-------+--------------------------------------------------------+
++----------------------------+-------+--------------------------------------------------------+
+| Attribute                  | Index | Value                                                  |
++============================+=======+========================================================+
+| timeout                    | 0     | timeout in seconds or ``None`` for no timeout          |
++----------------------------+-------+--------------------------------------------------------+
+| method                     | 1     | Method mechanism,                                      |
+|                            |       | ``'signal'`` and ``'thread'`` are supported by default |
++----------------------------+-------+--------------------------------------------------------+
+| func_only                  | 2     | Apply timeout to test function only if ``True``,       |
+|                            |       |  wrap all test function and its fixtures otherwise     |
++----------------------------+-------+--------------------------------------------------------+
+| disable_debugger_detection | 3     | Do not suppress the timeout when a debugger is         |
+|                            |       | detected if ``True``                                   |
++----------------------------+-------+--------------------------------------------------------+
 
 ``pytest_timeout_cancel_timer``
 -------------------------------
