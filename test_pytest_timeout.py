@@ -48,6 +48,7 @@ def test_sigalrm(pytester):
     )
     result = pytester.runpytest_subprocess("--timeout=1")
     result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "1.0"])
+    result.assert_outcomes(failed=1)
 
 
 def test_thread(pytester):
@@ -196,6 +197,8 @@ def test_fix_setup(meth, scope, pytester):
     result = pytester.runpytest_subprocess("--timeout=1", f"--timeout-method={meth}")
     assert result.ret > 0
     assert "Timeout" in result.stdout.str() + result.stderr.str()
+    if meth == "signal":
+        result.assert_outcomes(errors=1)
 
 
 def test_fix_setup_func_only(pytester):
@@ -246,6 +249,10 @@ def test_fix_finalizer(meth, scope, pass_test, pytester):
     )
     assert result.ret > 0
     assert "Timeout" in result.stdout.str() + result.stderr.str()
+    if meth == "signal":
+        result.assert_outcomes(
+            passed=int(pass_test), failed=int(not pass_test), errors=1
+        )
 
 
 def test_fix_finalizer_func_only(pytester):
