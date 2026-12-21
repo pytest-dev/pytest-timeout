@@ -511,7 +511,7 @@ def timeout_timer(item, settings):
     terminal = item.config.get_terminal_writer()
     with ExitStack() as stack:
         try:
-            capman = item.config.pluginmanager.getplugin("capturemanager")
+            capman = item.config.pluginmanager.get_plugin("capturemanager")
             if capman:
                 # Flush fixture buffers into global capture before reading it.
                 # No test or fixture teardown will run after os._exit below.
@@ -521,7 +521,7 @@ def timeout_timer(item, settings):
             else:
                 stdout, stderr = None, None
             terminal.sep("+", title="Timeout")
-            caplog = item.config.pluginmanager.getplugin("_capturelog")
+            caplog = item.config.pluginmanager.get_plugin("_capturelog")
             if caplog and hasattr(item, "capturelog_handler"):
                 log = item.capturelog_handler.stream.getvalue()
                 if log:
