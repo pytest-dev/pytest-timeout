@@ -158,6 +158,12 @@ running to stderr and use ``pytest.fail()`` to interrupt the test.
 The benefit of this method is that the pytest process is not
 terminated and the test run can complete normally.
 
+Whether pytest reports a signal timeout as ``FAILED`` or ``ERROR`` depends
+on where the alarm fires. A timeout in the test function is a failure;
+a timeout during fixture setup or teardown is an error. For example, a
+test function can pass and still have a teardown error if its fixture's
+finalizer times out.
+
 The main issue to look out for with this method is that it may
 interfere with the code under test. If the code under test uses
 SIGALRM itself things will go wrong and you will have to choose the
