@@ -395,6 +395,9 @@ Changelog
 X.Y.Z
 -----
 
+- Apply the timeout to each attempt when a plugin such as pytest-rerunfailures
+  runs a test several times. An invalid timeout marker is now an error of that
+  test instead of aborting the test run. Fixes #18.
 - Preserve capture-fixture output and disable fixture capturing when reporting
   thread timeouts. Thanks Arham Begani.
 - Add support Python3.15. Thanks Vladimir Roshchin.

@@ -795,3 +795,80 @@ def test_ini_session_timeout(pytester):
     result = pytester.runpytest_subprocess()
     result.stdout.fnmatch_lines(["*!! session-timeout: 1.0 sec exceeded !!!*"])
     result.assert_outcomes(passed=1)
+
+
+# Runs setup, call and teardown twice within one pytest_runtest_protocol,
+# like pytest-rerunfailures does.
+TWO_ATTEMPTS_CONFTEST = """
+import time
+import pytest
+from _pytest.runner import runtestprotocol
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    for attempt in range(2):
+        for report in runtestprotocol(item, nextitem=nextitem, log=False):
+            item.ihook.pytest_runtest_logreport(report=report)
+        time.sleep({delay})
+    return True
+"""
+
+
+@have_sigalrm
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_each_attempt_times_out(pytester, phase):
+    pytester.makeconftest(TWO_ATTEMPTS_CONFTEST.format(delay=0))
+    pytester.makepyfile(
+        f"""
+        import time
+        import pytest
+
+        def hang(phase):
+            if phase == {phase!r}:
+                time.sleep(3)
+
+        @pytest.fixture
+        def fix():
+            hang("setup")
+            yield
+            hang("teardown")
+
+        def test_foo(fix):
+            hang("call")
+        """
+    )
+    result = pytester.runpytest_subprocess("--timeout=0.5", "--timeout-method=signal")
+    outcomes = {
+        "setup": {"errors": 2},
+        "call": {"failed": 2},
+        "teardown": {"passed": 2, "errors": 2},
+    }
+    result.assert_outcomes(**outcomes[phase])
+    assert result.duration < 3
+
+
+@pytest.mark.parametrize(
+    "method", [pytest.param("signal", marks=have_sigalrm), "thread"]
+)
+def test_time_between_attempts_is_not_counted(pytester, method):
+    pytester.makeconftest(TWO_ATTEMPTS_CONFTEST.format(delay=1))
+    pytester.makepyfile("def test_foo(): pass")
+    result = pytester.runpytest_subprocess(
+        "--timeout=0.5", f"--timeout-method={method}"
+    )
+    result.assert_outcomes(passed=2)
+
+
+def test_invalid_marker_only_fails_its_test(pytester):
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.timeout("invalid")
+        def test_invalid(): pass
+
+        def test_valid(): pass
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(errors=1, passed=1)
