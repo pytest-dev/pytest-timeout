@@ -328,6 +328,8 @@ def test_timeout_mark_non_number(pytester):
    """
     )
     result = pytester.runpytest_subprocess()
+    result.assert_outcomes(errors=1)
+    result.stdout.no_fnmatch_line("*KeyError*")
     result.stdout.fnmatch_lines(["*ValueError*"])
 
 
@@ -342,6 +344,8 @@ def test_timeout_mark_args(pytester):
     """
     )
     result = pytester.runpytest_subprocess()
+    result.assert_outcomes(errors=1)
+    result.stdout.no_fnmatch_line("*KeyError*")
     result.stdout.fnmatch_lines(["*ValueError*"])
 
 
@@ -370,6 +374,8 @@ def test_timeout_mark_noargs(pytester):
     """
     )
     result = pytester.runpytest_subprocess()
+    result.assert_outcomes(errors=1)
+    result.stdout.no_fnmatch_line("*KeyError*")
     result.stdout.fnmatch_lines(["*TypeError*"])
 
 
@@ -795,3 +801,199 @@ def test_ini_session_timeout(pytester):
     result = pytester.runpytest_subprocess()
     result.stdout.fnmatch_lines(["*!! session-timeout: 1.0 sec exceeded !!!*"])
     result.assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize("func_only", [False, True])
+def test_rerun_protocol_hooks(pytester, func_only):
+    pytester.makeconftest(
+        """
+        import pytest
+        from _pytest.runner import runtestprotocol
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_timeout_set_timer(item, settings):
+            print()
+            print("TIMEOUT_SET")
+            return True
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_timeout_cancel_timer(item):
+            print()
+            print("TIMEOUT_CANCEL")
+            return True
+
+        def pytest_runtest_protocol(item, nextitem):
+            item.ihook.pytest_runtest_logstart(
+                nodeid=item.nodeid, location=item.location
+            )
+            runtestprotocol(item, nextitem=nextitem, log=False)
+            reports = runtestprotocol(item, nextitem=nextitem, log=False)
+            for report in reports:
+                item.ihook.pytest_runtest_logreport(report=report)
+            item.ihook.pytest_runtest_logfinish(
+                nodeid=item.nodeid, location=item.location
+            )
+            return True
+        """
+    )
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        @pytest.mark.timeout(1, func_only={func_only})
+        def test_foo():
+            pass
+        """
+    )
+    result = pytester.runpytest_subprocess("-s")
+    result.assert_outcomes(passed=1)
+    events = [
+        line
+        for line in result.stdout.lines
+        if line in ("TIMEOUT_SET", "TIMEOUT_CANCEL")
+    ]
+    assert events == [
+        "TIMEOUT_SET",
+        "TIMEOUT_CANCEL",
+        "TIMEOUT_SET",
+        "TIMEOUT_CANCEL",
+    ]
+
+
+@have_sigalrm
+def test_rerunfailures_signal(pytester):
+    pytest.importorskip("pytest_rerunfailures")
+    pytester.makepyfile(
+        """
+        import time
+        import pytest
+
+        attempts = 0
+
+        @pytest.mark.flaky(reruns=1, only_rerun=["Failed"])
+        @pytest.mark.timeout(0.2)
+        def test_always_times_out():
+            time.sleep(1)
+
+        @pytest.mark.flaky(reruns=1)
+        @pytest.mark.timeout(0.2)
+        def test_passes_on_rerun():
+            global attempts
+            attempts += 1
+            if attempts == 1:
+                time.sleep(1)
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "0.2", "*2 rerun*"])
+
+
+def test_rerunfailures_thread(pytester):
+    pytest.importorskip("pytest_rerunfailures")
+    pytester.makepyfile(
+        """
+        import time
+        import pytest
+
+        attempts_cumulative = 0
+        attempts_delay = 0
+
+        @pytest.mark.timeout(1.2, method="thread")
+        @pytest.mark.flaky(reruns=1)
+        def test_per_attempt_timeout():
+            global attempts_cumulative
+            attempts_cumulative += 1
+            time.sleep(0.7)
+            assert attempts_cumulative >= 2
+
+        @pytest.mark.timeout(1, method="thread")
+        @pytest.mark.flaky(reruns=1, reruns_delay=1.2)
+        def test_cancel_before_rerun_delay():
+            global attempts_delay
+            attempts_delay += 1
+            assert attempts_delay >= 2
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    result.assert_outcomes(passed=2)
+    result.stdout.fnmatch_lines(["*2 rerun*"])
+
+
+@pytest.mark.parametrize("func_only", [False, True])
+def test_rerunfailures_hooks(pytester, func_only):
+    pytest.importorskip("pytest_rerunfailures")
+    pytester.makeconftest(
+        """
+        import pytest
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_timeout_set_timer(item, settings):
+            print()
+            print("TIMEOUT_SET")
+            return True
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_timeout_cancel_timer(item):
+            print()
+            print("TIMEOUT_CANCEL")
+            return True
+        """
+    )
+    pytester.makepyfile(
+        f"""
+        import pytest
+
+        attempts = 0
+
+        @pytest.mark.timeout(1, func_only={func_only})
+        @pytest.mark.flaky(reruns=2)
+        def test_flaky():
+            global attempts
+            attempts += 1
+            assert attempts == 3
+        """
+    )
+    result = pytester.runpytest_subprocess("-s")
+    result.assert_outcomes(passed=1)
+    events = [
+        line
+        for line in result.stdout.lines
+        if line in ("TIMEOUT_SET", "TIMEOUT_CANCEL")
+    ]
+    assert events == [
+        "TIMEOUT_SET",
+        "TIMEOUT_CANCEL",
+        "TIMEOUT_SET",
+        "TIMEOUT_CANCEL",
+        "TIMEOUT_SET",
+        "TIMEOUT_CANCEL",
+    ]
+
+
+def test_rerunfailures_suspended_finalizer_timeout(pytester):
+    pytest.importorskip("pytest_rerunfailures")
+    pytester.makepyfile(
+        """
+        import time
+        import pytest
+
+        @pytest.fixture(scope="module")
+        def slow_module_fix():
+            yield
+            time.sleep(1.5)
+
+        @pytest.fixture
+        def failing_func_fix():
+            yield
+            raise ValueError("teardown boom")
+
+        @pytest.mark.timeout(0.8, method="thread")
+        @pytest.mark.flaky(reruns=1, rerun_except=["ValueError"])
+        def test_suspended_finalizer(slow_module_fix, failing_func_fix):
+            assert False
+        """
+    )
+    result = pytester.runpytest_subprocess()
+    assert result.ret > 0
+    result.stdout.fnmatch_lines(["*++ Timeout ++*", "*~~ Stack of MainThread* ~~*"])

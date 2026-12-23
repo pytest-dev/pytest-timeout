@@ -22,6 +22,7 @@ import pytest
 __all__ = ("Settings", "is_debugging")
 SESSION_TIMEOUT_KEY = pytest.StashKey[float]()
 SESSION_EXPIRE_KEY = pytest.StashKey[float]()
+TIMER_ACTIVE_KEY = pytest.StashKey[bool]()
 PYTEST_FAILURE_MESSAGE = "Timeout (>%ss) from pytest-timeout."
 
 HAVE_SIGALRM = hasattr(signal, "SIGALRM")
@@ -174,22 +175,66 @@ def pytest_configure(config):
     config.stash[SESSION_EXPIRE_KEY] = expire_time
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_protocol(item):
-    """Hook in timeouts to the runtest protocol.
+def _set_timer(item, settings):
+    item.config.pluginmanager.hook.pytest_timeout_set_timer(
+        item=item, settings=settings
+    )
+    item.stash[TIMER_ACTIVE_KEY] = True
+
+
+def _cancel_timer(item):
+    if item.stash.get(TIMER_ACTIVE_KEY, False):
+        item.stash[TIMER_ACTIVE_KEY] = False
+        item.config.pluginmanager.hook.pytest_timeout_cancel_timer(item=item)
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_setup(item):
+    """Hook in timeouts to the test setup/teardown cycle.
 
     If the timeout is set on the entire test, including setup and
-    teardown, then this hook installs the timeout. Otherwise
+    teardown, then this hook installs the timeout here so that each
+    test execution (including reruns) gets a fresh timeout. Otherwise
     pytest_runtest_call is used.
+
+    ``trylast=True`` ensures outer setup hookwrappers (such as
+    ``_pytest.logging``) initialize item state before marker parsing runs,
+    while still running before all non-wrapper setup hooks.
     """
-    hooks = item.config.pluginmanager.hook
     settings = _get_item_settings(item)
     is_timeout = settings.timeout is not None and settings.timeout > 0
     if is_timeout and settings.func_only is False:
-        hooks.pytest_timeout_set_timer(item=item, settings=settings)
+        _set_timer(item, settings)
     yield
-    if is_timeout and settings.func_only is False:
-        hooks.pytest_timeout_cancel_timer(item=item)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """Cancel the timeout installed in pytest_runtest_setup."""
+    try:
+        yield
+    finally:
+        if not getattr(item, "_finalizers_suspended", False):
+            _cancel_timer(item)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item, call):
+    """Cancel any deferred timeout after teardown report finalizers finish."""
+    try:
+        return (yield)
+    finally:
+        if call.when == "teardown":
+            _cancel_timer(item)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item):
+    """Check session timeout and cancel any remaining timer on early abort."""
+    try:
+        yield
+    finally:
+        _cancel_timer(item)
 
     #  check session timeout
     expire_time = item.session.config.stash[SESSION_EXPIRE_KEY]
@@ -203,16 +248,18 @@ def pytest_runtest_call(item):
     """Hook in timeouts to the test function call only.
 
     If the timeout is set on only the test function this hook installs
-    the timeout, otherwise pytest_runtest_protocol is used.
+    the timeout, otherwise pytest_runtest_setup/pytest_runtest_teardown
+    is used.
     """
-    hooks = item.config.pluginmanager.hook
     settings = _get_item_settings(item)
     is_timeout = settings.timeout is not None and settings.timeout > 0
     if is_timeout and settings.func_only is True:
-        hooks.pytest_timeout_set_timer(item=item, settings=settings)
-    yield
-    if is_timeout and settings.func_only is True:
-        hooks.pytest_timeout_cancel_timer(item=item)
+        _set_timer(item, settings)
+    try:
+        yield
+    finally:
+        if is_timeout and settings.func_only is True:
+            _cancel_timer(item)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -337,6 +384,7 @@ def pytest_timeout_cancel_timer(item):
     cancel = getattr(item, "cancel_timeout", None)
     if cancel:
         cancel()
+        item.cancel_timeout = None
     return True
 
 
