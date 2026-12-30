@@ -686,6 +686,27 @@ def test_is_debugging(monkeypatch):
     assert pytest_timeout.is_debugging(custom_trace)
 
 
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="requires sys.monitoring")
+def test_is_debugging_with_sys_monitoring(pytester):
+    code = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from pytest_timeout import is_debugging
+
+monitoring = sys.monitoring
+assert not is_debugging()
+monitoring.use_tool_id(monitoring.DEBUGGER_ID, "test debugger")
+try:
+    assert is_debugging()
+finally:
+    monitoring.free_tool_id(monitoring.DEBUGGER_ID)
+assert not is_debugging()
+"""
+    result = pytester.run(sys.executable, "-E", "-c", code, os.path.dirname(__file__))
+    assert result.ret == 0
+
+
 def test_not_main_thread(pytester):
     pytest.skip("The 'pytest_timeout.timeout_setup' function no longer exists")
     pytester.makepyfile(
